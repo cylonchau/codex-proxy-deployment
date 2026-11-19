@@ -60,7 +60,7 @@ const partText = (content) => {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
   return content
-    .map((p) => (p?.type === 'text' || p?.type === 'input_text' ? p.text : p?.type?.includes('image') ? '[image omitted]' : ''))
+    .map((p) => (p?.type === 'text' || p?.type === 'input_text' || p?.type === 'output_text' ? p.text : p?.type?.includes('image') ? '[image omitted]' : ''))
     .filter(Boolean)
     .join('\n')
 }
@@ -653,6 +653,140 @@ const chat = async (req, res) => {
   json(res, 200, { id, object: 'chat.completion', created, model, choices: [{ index: 0, message, finish_reason: 'stop' }], usage: u })
 }
 
+// ---------- Responses API(OpenAI /v1/responses 协议;VS Code Codex 扩展等官方客户端用这个,不是 chat/completions)----------
+// 有 previous_response_id 就当续会话(续用它对应的 codex thread,只把这一轮新内容喂进去);
+// 没有就当新会话,把 instructions + input 拼成一个 prompt,跟 chat/completions 的新会话逻辑一样。
+const buildResponsesPrompt = (instructions, input) => {
+  const items = Array.isArray(input) ? input : typeof input === 'string' ? [{ role: 'user', content: input }] : []
+  const msgs = items.filter((it) => it && (it.type === undefined || it.type === 'message') && it.role)
+  const sys = [instructions, ...msgs.filter(isSys).map((m) => partText(m.content))].filter(Boolean)
+  const turns = msgs.filter((m) => m.role === 'user' || m.role === 'assistant')
+  const last = turns.length ? turns[turns.length - 1] : null
+  const lastText = last ? partText(last.content) : typeof input === 'string' ? input : ''
+  const parts = []
+  if (sys.length) parts.push(`<system>\n${sys.join('\n\n')}\n</system>`)
+  if (turns.length > 1) {
+    const hist = turns.slice(0, -1).map((m) => `[${m.role}]\n${partText(m.content)}`).join('\n\n')
+    parts.push(`<conversation_so_far>\n${hist}\n</conversation_so_far>`)
+  }
+  parts.push(lastText)
+  return { prompt: parts.join('\n\n'), lastText }
+}
+
+const respondResponses = (res, { id, model, stream }, text, usage) => {
+  const created = Math.floor(Date.now() / 1000)
+  const itemId = `msg_${randomUUID()}`
+  const output = [{ id: itemId, type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] }]
+  if (stream) {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' })
+    const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`)
+    send('response.created', { response: { id, object: 'response', created_at: created, status: 'in_progress', model } })
+    send('response.output_text.delta', { item_id: itemId, output_index: 0, content_index: 0, delta: text })
+    send('response.output_text.done', { item_id: itemId, output_index: 0, content_index: 0, text })
+    send('response.completed', { response: { id, object: 'response', created_at: created, status: 'completed', model, output, usage } })
+    return res.end()
+  }
+  return json(res, 200, { id, object: 'response', created_at: created, status: 'completed', model, output, usage })
+}
+
+const responses = async (req, res) => {
+  let body
+  try {
+    body = JSON.parse(await readBody(req))
+  } catch (e) {
+    return err(res, 400, `invalid JSON body: ${e.message}`)
+  }
+  const model = body.model || DEFAULT_MODEL
+  const effort = pickEffort(body, model)
+  const stream = body.stream === true
+  const respId = `resp_${randomUUID()}`
+  const who = identify(req, body)
+  const chatDir = path.join(WORKROOT, 'users', who.userId, 'responses-adhoc')
+  try {
+    fs.mkdirSync(chatDir, { recursive: true })
+  } catch (e) {
+    return err(res, 500, `cannot create workspace: ${e.message}`, 'server_error')
+  }
+
+  const prevThread = body.previous_response_id ? sessions[`resp:${body.previous_response_id}`]?.thread : ''
+  const { prompt, lastText } = buildResponsesPrompt(body.instructions, body.input)
+  if (!prompt.trim()) return err(res, 400, 'input is required')
+
+  const mode = prevThread ? 'resume' : 'new'
+  const promptText = mode === 'resume' ? lastText : prompt
+  const base = ['--json', '--skip-git-repo-check', '--disable', 'memories']
+  if (model && model !== 'codex') base.push('-m', model)
+  if (effort) base.push('-c', `model_reasoning_effort="${effort}"`)
+  const args =
+    mode === 'resume'
+      ? ['exec', 'resume', ...base, '-c', `sandbox_mode="${SANDBOX}"`, ...EXTRA_ARGS, prevThread, '-']
+      : ['exec', ...base, '-C', chatDir, '-s', SANDBOX, ...EXTRA_ARGS, '-']
+
+  let clientGone = false
+  let current = null
+  let slotWait = acquireSlot()
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      clientGone = true
+      current?.kill()
+      slotWait?.cancel()
+    }
+  })
+
+  let release
+  try {
+    release = await slotWait.promise
+  } catch (e) {
+    return err(res, 429, `服务繁忙,排队超过 ${Math.round(QUEUE_TIMEOUT_MS / 1000)} 秒`, 'rate_limit_error')
+  } finally {
+    slotWait = null
+  }
+  if (clientGone) return release()
+
+  let usageEv = null
+  let failure = ''
+  let texts = []
+  let threadId = ''
+  let r
+  try {
+    current = runCodex({
+      args,
+      prompt: promptText,
+      cwd: chatDir,
+      onEvent: (ev) => {
+        if (ev.type === 'thread.started' && ev.thread_id) threadId = ev.thread_id
+        else if (ev.type === 'turn.completed' && ev.usage) usageEv = ev.usage
+        else if (ev.type === 'turn.failed') failure = ev.error?.message || 'turn failed'
+        else if (ev.type === 'error') failure = ev.message || failure || 'codex error'
+        else if (ev.type === 'item.completed' && ev.item?.type === 'agent_message' && ev.item?.text) texts.push(ev.item.text)
+      },
+    })
+    r = await current.done
+  } finally {
+    current = null
+    release()
+  }
+  if (clientGone) return
+
+  const ok = texts.length > 0 || (r.code === 0 && !failure)
+  if (!ok) {
+    const message = friendlyError(failure || r?.stderr?.trim() || `codex exited with code ${r?.code}`)
+    console.error(`[codex] responses failed: ${message}`)
+    return err(res, 502, message, 'upstream_error')
+  }
+
+  const thread = mode === 'resume' ? prevThread : threadId
+  if (thread) {
+    sessions[`resp:${respId}`] = { thread, updated: Date.now() }
+    saveSessions()
+  }
+
+  const usage = usageEv
+    ? { input_tokens: usageEv.input_tokens ?? 0, output_tokens: usageEv.output_tokens ?? 0, total_tokens: (usageEv.input_tokens ?? 0) + (usageEv.output_tokens ?? 0) }
+    : { input_tokens: 0, output_tokens: 0, total_tokens: 0 }
+  return respondResponses(res, { id: respId, model, stream }, texts.join('\n\n'), usage)
+}
+
 // 收到停止信号(compose up / docker stop / 重启)时,先把进行中的请求跑完再退出,不再把流式回复拦腰切断
 const DRAIN_MS = Number(env.DRAIN_MS || 120000)
 let inflight = 0
@@ -683,6 +817,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (req.method === 'POST' && (p === '/v1/chat/completions' || p === '/chat/completions')) return await chat(req, res)
+    if (req.method === 'POST' && (p === '/v1/responses' || p === '/responses')) return await responses(req, res)
     return err(res, 404, `not found: ${req.method} ${p}`)
   } catch (e) {
     console.error(e)
