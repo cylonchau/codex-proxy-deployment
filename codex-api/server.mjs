@@ -676,17 +676,27 @@ const buildResponsesPrompt = (instructions, input) => {
 const respondResponses = (res, { id, model, stream }, text, usage) => {
   const created = Math.floor(Date.now() / 1000)
   const itemId = `msg_${randomUUID()}`
-  const output = [{ id: itemId, type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] }]
+  const message = { id: itemId, type: 'message', status: 'completed', role: 'assistant', content: [{ type: 'output_text', text, annotations: [] }] }
+  const finalResponse = { id, object: 'response', created_at: created, status: 'completed', model, output: [message], usage }
   if (stream) {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' })
-    const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`)
-    send('response.created', { response: { id, object: 'response', created_at: created, status: 'in_progress', model } })
+    let seq = 0
+    const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: seq++, ...data })}\n\n`)
+    const inProgress = { id, object: 'response', created_at: created, status: 'in_progress', model, output: [] }
+    send('response.created', { response: inProgress })
+    send('response.in_progress', { response: inProgress })
+    // 必须先声明打开一个输出条目,下面的正文增量事件才有地方挂;漏了这一步,codex_core 会报
+    // "OutputTextDelta without active item" 并整段丢弃,界面上就什么都不显示。
+    send('response.output_item.added', { output_index: 0, item: { id: itemId, type: 'message', status: 'in_progress', role: 'assistant', content: [] } })
+    send('response.content_part.added', { item_id: itemId, output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } })
     send('response.output_text.delta', { item_id: itemId, output_index: 0, content_index: 0, delta: text })
     send('response.output_text.done', { item_id: itemId, output_index: 0, content_index: 0, text })
-    send('response.completed', { response: { id, object: 'response', created_at: created, status: 'completed', model, output, usage } })
+    send('response.content_part.done', { item_id: itemId, output_index: 0, content_index: 0, part: { type: 'output_text', text, annotations: [] } })
+    send('response.output_item.done', { output_index: 0, item: message })
+    send('response.completed', { response: finalResponse })
     return res.end()
   }
-  return json(res, 200, { id, object: 'response', created_at: created, status: 'completed', model, output, usage })
+  return json(res, 200, finalResponse)
 }
 
 const responses = async (req, res) => {
