@@ -748,6 +748,7 @@ const responses = async (req, res) => {
   let texts = []
   let threadId = ''
   let r
+  const t0 = Date.now()
   try {
     current = runCodex({
       args,
@@ -766,12 +767,18 @@ const responses = async (req, res) => {
     current = null
     release()
   }
+  console.log(
+    JSON.stringify({
+      t: new Date().toISOString(), user: who.label, uid: who.userId, model, effort, mode, resp: respId,
+      ms: Date.now() - t0, code: r.code, ok: texts.length > 0 || (r.code === 0 && !failure), aborted: clientGone || undefined, failure: failure || undefined,
+    }),
+  )
   if (clientGone) return
 
   const ok = texts.length > 0 || (r.code === 0 && !failure)
   if (!ok) {
     const message = friendlyError(failure || r?.stderr?.trim() || `codex exited with code ${r?.code}`)
-    console.error(`[codex] responses failed: ${message}`)
+    console.error(`[codex] responses failed: ${message}, stderr: ${r?.stderr?.slice(-500)}`)
     return err(res, 502, message, 'upstream_error')
   }
 
