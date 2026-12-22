@@ -1,4 +1,4 @@
-# Open WebUI + Codex(CLI 转 OpenAI 兼容 API)
+# Open WebUI + Codex(直连上游 Responses API 代理,兼容 Open WebUI 与 VS Code Codex 扩展)
 # 这个文件只有核心服务。./ops.sh 会按 .env 叠加其他文件:
 #   数据库:DATABASE_URL 为空 → compose.db.yaml(自动起内置 Postgres);填了 → 连外部 Postgres,不叠加
 #   访问方式:HTTPS=true → compose.tls.yaml(nginx 监听 80/443,用你的证书);否则 → compose.plain.yaml(直接发布 WEBUI_PORT)
@@ -34,6 +34,8 @@ services:
       CODEX_MODELS: "${CODEX_MODELS:-}"
       SESSION_TTL_DAYS: "${SESSION_TTL_DAYS:-30}"
       MAX_CONCURRENCY: "${MAX_CONCURRENCY:-4}"
+      # 让 Node 内置 fetch 遵循 HTTPS_PROXY / HTTP_PROXY / NO_PROXY
+      NODE_USE_ENV_PROXY: "1"
       # 公司出口代理(egress proxy):服务器不能直连外网时填,codex 和 Node 的 HTTP 客户端都会读这几个
       HTTPS_PROXY: "${HTTPS_PROXY:-}"
       HTTP_PROXY: "${HTTP_PROXY:-}"
@@ -41,6 +43,7 @@ services:
       NO_PROXY: "${NO_PROXY:-localhost,127.0.0.1}"
       # 代理会做 TLS 解密(中间人证书)时,把代理的根证书挂进容器并在这里指路径
       CODEX_CA_CERTIFICATE: "${CODEX_CA_CERTIFICATE:-}"
+      NODE_EXTRA_CA_CERTS: "${CODEX_CA_CERTIFICATE:-}"
     volumes:
       - codex-home:/home/node/.codex   # 登录令牌 auth.json(敏感)
       - codex-workspace:/workspace
@@ -55,7 +58,7 @@ services:
     logging: *logging
 
   openwebui:
-    image: ghcr.io/open-webui/open-webui@sha256:59b912d4246103c7285de0e9a5f2f6586614c06b4c4e46edc51a8f29e7b099a5   # Open WebUI 0.13.3
+    image: ghcr.io/open-webui/open-webui:v0.14.3   # Open WebUI 0.14.3
     restart: unless-stopped
     depends_on:
       codex-api:
@@ -74,9 +77,9 @@ services:
       # 注册:关闭自助注册,新用户默认待审批(第一个管理员不受此限制)
       ENABLE_SIGNUP: "false"
       DEFAULT_USER_ROLE: "pending"
-      # 把用户 ID / 会话 ID 转发给 codex-api,用于分用户、分会话
+      # 把用户 ID / 会话 ID 转发给 codex-api,用于日志追踪
       ENABLE_FORWARD_USER_INFO_HEADERS: "true"
-      # 每个后台任务都会起一次 codex exec(耗额度、占并发),只保留标题生成
+      # 后台任务会消耗额度,只保留标题生成
       ENABLE_TAGS_GENERATION: "false"
       ENABLE_FOLLOW_UP_GENERATION: "false"
       ENABLE_AUTOCOMPLETE_GENERATION: "false"
