@@ -16,7 +16,10 @@ COMPOSE_ARGS=(-f compose.yaml)
 DB_MODE=
 ACCESS=
 dc() { docker compose "${COMPOSE_ARGS[@]}" "$@"; }
-logged_in() { dc exec -T codex-api codex login status >/dev/null 2>&1; }
+logged_in() {
+  dc exec -T codex-api node -e "const fs=require('fs'),p=(process.env.CODEX_HOME||'/home/node/.codex')+'/auth.json';try{const j=JSON.parse(fs.readFileSync(p,'utf8'));process.exit((j&&((j.tokens&&j.tokens.access_token)||j.OPENAI_API_KEY))?0:1)}catch{process.exit(1)}" >/dev/null 2>&1 \
+    || dc exec -T codex-api codex login status >/dev/null 2>&1
+}
 
 # 按 .env 决定叠加哪些 compose 文件。必须先有 .env。
 setup_stack() {
@@ -131,12 +134,11 @@ cmd_up() {
   fi
 
   if logged_in; then
-    echo "Codex 已登录。"
-  elif [ -t 0 ] && [ -t 1 ]; then
-    echo; echo "Codex 还没有登录,现在开始登录:"
-    cmd_login || echo "登录没有完成,之后可以随时运行 ./ops.sh login"
+    echo "Codex 已登录(检测到有效 auth.json)。"
   else
-    echo; echo "Codex 还没有登录。请在交互终端运行:  ./ops.sh login"
+    echo; echo "未检测到有效 Codex 登录凭证(auth.json)。"
+    echo "  - 存量 auth.json 方式:将 auth.json 放入 codex-home 卷的 /home/node/.codex/auth.json(属主 1000:1000)"
+    echo "  - 或手动交互登录:./ops.sh login"
   fi
 
   echo

@@ -236,28 +236,31 @@ const fetchLiveModels = async () => {
 let modelsRefreshing = null
 const refreshModels = () => {
   if (modelsRefreshing) return modelsRefreshing
-  modelsRefreshing = new Promise((resolve) => {
-    execFile('codex', ['debug', 'models'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 30000, env: CHILD_ENV }, async (e, stdout) => {
-      let list = []
-      try {
-        if (!e) {
-          const j = JSON.parse(stdout)
-          list = mapModels(Array.isArray(j) ? j : j.models || [])
-        }
-      } catch {
-        /* 下面尝试直连接口兜底 */
-      }
-      if (!list.length) {
-        try {
-          list = await fetchLiveModels()
-        } catch {
-          /* 保持旧结果 */
-        }
-      }
-      if (list.length) catalog = { at: Date.now(), list }
-      modelsRefreshing = null
-      resolve()
-    })
+  modelsRefreshing = (async () => {
+    let list = []
+    try {
+      list = await fetchLiveModels()
+    } catch {
+      /* 下面尝试 codex debug models 兜底 */
+    }
+    if (!list.length) {
+      list = await new Promise((resolve) => {
+        execFile('codex', ['debug', 'models'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 30000, env: CHILD_ENV }, (e, stdout) => {
+          try {
+            if (!e) {
+              const j = JSON.parse(stdout)
+              return resolve(mapModels(Array.isArray(j) ? j : j.models || []))
+            }
+          } catch {
+            /* 保持旧结果 */
+          }
+          resolve([])
+        })
+      })
+    }
+    if (list.length) catalog = { at: Date.now(), list }
+  })().finally(() => {
+    modelsRefreshing = null
   })
   return modelsRefreshing
 }
