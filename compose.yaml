@@ -17,8 +17,8 @@ services:
     build:
       context: ./codex-api
       args:
-        CODEX_VERSION: "0.167.0"
-    image: local/codex-api:codex-0.167.0
+        CODEX_VERSION: "0.180.0"
+    image: local/codex-api:codex-0.180.0
     restart: unless-stopped
     ports:
       - "${API_BIND:-127.0.0.1}:${API_PORT:-8100}:8000"

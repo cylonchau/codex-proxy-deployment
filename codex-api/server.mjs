@@ -29,6 +29,7 @@ const CHATGPT_RESPONSES_URL = env.CODEX_UPSTREAM_URL || 'https://chatgpt.com/bac
 const OPENAI_RESPONSES_URL = env.CODEX_UPSTREAM_URL || 'https://api.openai.com/v1/responses'
 const OAUTH_TOKEN_URL = env.CODEX_OAUTH_TOKEN_URL || 'https://auth.openai.com/oauth/token'
 const OAUTH_CLIENT_ID = env.CODEX_OAUTH_CLIENT_ID || 'app_EMoamEEZ73f0CkXaXp7hrann'
+const CLIENT_VERSION = env.CODEX_CLIENT_VERSION || env.CODEX_VERSION || '0.180.0'
 const DEFAULT_INSTRUCTIONS = env.CODEX_DEFAULT_INSTRUCTIONS || 'You are a helpful assistant.'
 
 // 子进程(codex debug models)不能拿到网关密钥
@@ -216,20 +217,44 @@ const loadCodexModels = () => {
   return modelCache.list
 }
 
+const fetchLiveModels = async () => {
+  const ctx = await getAuthContext()
+  if (ctx.mode !== 'chatgpt') return []
+  const headers = {
+    authorization: `Bearer ${ctx.accessToken}`,
+    'user-agent': `codex_cli_rs/${CLIENT_VERSION} (Linux; x86_64)`,
+    originator: 'codex_cli_rs',
+  }
+  if (ctx.accountId) headers['chatgpt-account-id'] = ctx.accountId
+  const url = `https://chatgpt.com/backend-api/codex/models?client_version=${encodeURIComponent(CLIENT_VERSION)}`
+  const r = await fetch(url, { headers, signal: AbortSignal.timeout(10000) })
+  if (!r.ok) return []
+  const j = await r.json()
+  return mapModels(Array.isArray(j) ? j : j.models || [])
+}
+
 let modelsRefreshing = null
 const refreshModels = () => {
   if (modelsRefreshing) return modelsRefreshing
   modelsRefreshing = new Promise((resolve) => {
-    execFile('codex', ['debug', 'models'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 30000, env: CHILD_ENV }, (e, stdout) => {
+    execFile('codex', ['debug', 'models'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 30000, env: CHILD_ENV }, async (e, stdout) => {
+      let list = []
       try {
         if (!e) {
           const j = JSON.parse(stdout)
-          const list = mapModels(Array.isArray(j) ? j : j.models || [])
-          if (list.length) catalog = { at: Date.now(), list }
+          list = mapModels(Array.isArray(j) ? j : j.models || [])
         }
       } catch {
-        /* 保持旧结果 */
+        /* 下面尝试直连接口兜底 */
       }
+      if (!list.length) {
+        try {
+          list = await fetchLiveModels()
+        } catch {
+          /* 保持旧结果 */
+        }
+      }
+      if (list.length) catalog = { at: Date.now(), list }
       modelsRefreshing = null
       resolve()
     })
@@ -333,7 +358,7 @@ const buildUpstreamHeaders = (ctx, clientHeaders = {}) => {
   if (ctx.mode === 'chatgpt') {
     if (ctx.accountId) headers['chatgpt-account-id'] = ctx.accountId
     headers['originator'] = clientHeaders['originator'] || 'codex_cli_rs'
-    headers['user-agent'] = clientHeaders['user-agent'] || 'codex_cli_rs/0.167.0 (Linux; x86_64)'
+    headers['user-agent'] = clientHeaders['user-agent'] || `codex_cli_rs/${CLIENT_VERSION} (Linux; x86_64)`
     for (const k of ['version', 'session_id', 'x-codex-turn-metadata', 'openai-beta']) {
       if (clientHeaders[k]) headers[k] = clientHeaders[k]
     }
