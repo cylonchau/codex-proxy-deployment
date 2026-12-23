@@ -191,7 +191,7 @@ const friendlyError = (message) => {
 
 // ---------- 模型 ----------
 const mapModels = (arr) =>
-  ar
+  arr
     .filter((m) => m && m.slug && m.visibility === 'list')
     .map((m) => ({
       id: m.slug,
@@ -292,7 +292,7 @@ const identify = (req, body) => {
 let active = 0
 let waiters = []
 const acquireSlot = () => {
-  let waite
+  let waiter
   const promise = new Promise((resolve, reject) => {
     const grant = () => {
       active++
@@ -371,7 +371,7 @@ const callUpstream = async (payload, clientHeaders, signal) => {
 }
 
 const parseSseBuffer = (state, chunkStr, onEvent) => {
-  state.buf += chunkSt
+  state.buf += chunkStr
   let idx
   while ((idx = state.buf.indexOf('\n')) >= 0) {
     const rawLine = state.buf.slice(0, idx)
@@ -535,8 +535,8 @@ const prepareResponsesPayload = (body, mode) => {
     delete payload.max_completion_tokens
     delete payload.temperature
     delete payload.top_p
-    delete payload.use
-    delete payload.safety_identifie
+    delete payload.user
+    delete payload.safety_identifier
     delete payload.prompt_cache_retention
   }
   return payload
@@ -939,7 +939,7 @@ const chat = async (req, res) => {
           toolCalls.push({ id: callId, type: 'function', function: { name, arguments: argsStr }, _itemId: ev.item.id, _hasDelta: true })
           send({ tool_calls: [{ index: idx, id: callId, type: 'function', function: { name, arguments: argsStr } }] })
         } else if (!toolCalls[idx]._hasDelta && argsStr) {
-          toolCalls[idx].function.arguments = argsSt
+          toolCalls[idx].function.arguments = argsStr
           send({ tool_calls: [{ index: idx, function: { arguments: argsStr } }] })
         }
       } else if (ev.type === 'response.completed' || ev.type === 'response.incomplete') {
