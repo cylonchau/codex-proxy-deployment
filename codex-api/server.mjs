@@ -99,7 +99,8 @@ const tokenExpiresSoon = (token, marginMs = 120000) => {
 
 const extractAccountId = (auth) => {
   if (auth?.tokens?.account_id) return auth.tokens.account_id
-  const payload = decodeJwtPayload(auth?.tokens?.access_token)
+  if (auth?.account_id) return auth.account_id
+  const payload = decodeJwtPayload(auth?.tokens?.access_token || auth?.access_token)
   return payload?.['https://api.openai.com/auth']?.chatgpt_account_id || ''
 }
 
@@ -154,31 +155,36 @@ const refreshAccessToken = (staleToken) => {
 
 const getAuthContext = async () => {
   let auth = readAuth()
-  if (auth?.tokens?.access_token) {
-    if (tokenExpiresSoon(auth.tokens.access_token) && auth.tokens.refresh_token) {
+  const accessToken = auth?.tokens?.access_token || auth?.access_token || ''
+  const refreshToken = auth?.tokens?.refresh_token || auth?.refresh_token || ''
+  if (accessToken) {
+    if (tokenExpiresSoon(accessToken) && refreshToken) {
       try {
-        auth = await refreshAccessToken(auth.tokens.access_token)
+        auth = await refreshAccessToken(accessToken)
       } catch (e) {
         console.error('[auth] proactive refresh failed:', e.message)
       }
     }
+    const finalToken = auth?.tokens?.access_token || auth?.access_token || accessToken
     return {
       mode: 'chatgpt',
-      accessToken: auth.tokens.access_token,
+      accessToken: finalToken,
       accountId: extractAccountId(auth),
-      refreshToken: auth.tokens.refresh_token || '',
+      refreshToken: auth?.tokens?.refresh_token || auth?.refresh_token || refreshToken,
       upstreamUrl: CHATGPT_RESPONSES_URL,
     }
   }
-  if (auth?.OPENAI_API_KEY) {
+  const apiKey = auth?.OPENAI_API_KEY || auth?.api_key || ''
+  if (apiKey) {
     return {
       mode: 'api_key',
-      accessToken: auth.OPENAI_API_KEY,
+      accessToken: apiKey,
       accountId: '',
       refreshToken: '',
       upstreamUrl: OPENAI_RESPONSES_URL,
     }
   }
+  console.error('[auth] auth.json present but missing token fields; keys:', Object.keys(auth || {}))
   throw new Error(LOGIN_HINT)
 }
 
